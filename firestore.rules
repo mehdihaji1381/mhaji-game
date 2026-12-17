@@ -1,0 +1,191 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidPlayerState(s) {
+      return s is map &&
+             s.keys().hasOnly(['x', 'y', 'z', 'vx', 'vy', 'vz', 'anim', 'progress', 'fallen', 'coop', 'ts']) &&
+             s.x is number && s.y is number && s.z is number &&
+             s.vx is number && s.vy is number && s.vz is number &&
+             s.anim is string && s.anim.size() <= 12 &&
+             s.progress is number && s.progress >= 0.0 && s.progress <= 1.0 &&
+             s.fallen is bool &&
+             (!('coop' in s) || (s.coop is string && s.coop.size() <= 12)) &&
+             s.ts is int && s.ts >= 0;
+    }
+
+    function isValidRoom(d) {
+      return isValidRoomCode(d.roomCode) &&
+             d.hostUid is string && d.hostUid.size() <= 128 &&
+             d.hostName is string && d.hostName.size() >= 1 && d.hostName.size() <= 40 &&
+             (!('guestUid' in d) || (d.guestUid is string && d.guestUid.size() <= 128 && d.guestUid != d.hostUid)) &&
+             (!('guestName' in d) || (d.guestName is string && d.guestName.size() >= 1 && d.guestName.size() <= 40)) &&
+             d.memberUids is list && d.memberUids.size() >= 1 && d.memberUids.size() <= 2 &&
+             d.memberUids[0] == d.hostUid &&
+             (d.memberUids.size() == 1 || (('guestUid' in d) && d.memberUids[1] == d.guestUid)) &&
+             d.status in ['waiting', 'playing', 'won', 'lost'] &&
+             d.courseSeed is int && d.courseSeed >= 1 && d.courseSeed <= 2147483647 &&
+             d.teamLives is int && d.teamLives >= 0 && d.teamLives <= 6 &&
+             d.hostReady is bool && d.guestReady is bool &&
+             d.hostFinished is bool && d.guestFinished is bool &&
+             isValidPlayerState(d.hostState) &&
+             (!('guestState' in d) || isValidPlayerState(d.guestState)) &&
+             (!('startedAt' in d) || (d.startedAt is timestamp && d.startedAt <= request.time)) &&
+             d.createdAt is timestamp && d.createdAt <= request.time &&
+             d.updatedAt is timestamp && d.updatedAt <= request.time;
+    }
+
+    function isValidMatchRecord(d) {
+      return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
+             isValidRoomCode(d.roomCode) &&
+             d.partnerName is string && d.partnerName.size() >= 1 && d.partnerName.size() <= 40 &&
+             d.role in ['girl', 'boy'] &&
+             d.outcome in ['won', 'lost'] &&
+             d.elapsedSeconds is int && d.elapsedSeconds >= 0 && d.elapsedSeconds <= 3600 &&
+             d.livesRemaining is int && d.livesRemaining >= 0 && d.livesRemaining <= 6 &&
+             d.createdAt is timestamp && d.createdAt <= request.time;
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidRoomCode(roomId);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(roomId) &&
+                       isValidRoom(request.resource.data) &&
+                       request.resource.data.roomCode == roomId &&
+                       request.resource.data.hostUid == request.auth.uid &&
+                       request.resource.data.memberUids.size() == 1 &&
+                       request.resource.data.status == 'waiting' &&
+                       !('guestUid' in request.resource.data) &&
+                       !('guestName' in request.resource.data) &&
+                       !('guestState' in request.resource.data) &&
+                       !('startedAt' in request.resource.data) &&
+                       !request.resource.data.hostReady &&
+                       !request.resource.data.guestReady &&
+                       !request.resource.data.hostFinished &&
+                       !request.resource.data.guestFinished &&
+                       request.resource.data.keys().hasOnly([
+                         'roomCode', 'hostUid', 'hostName', 'memberUids', 'status',
+                         'courseSeed', 'teamLives', 'hostReady', 'guestReady',
+                         'hostFinished', 'guestFinished', 'hostState', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomId) &&
+                       isValidRoom(request.resource.data) &&
+                       request.resource.data.roomCode == resource.data.roomCode &&
+                       request.resource.data.hostUid == resource.data.hostUid &&
+                       request.resource.data.createdAt == resource.data.createdAt && (
+                         // Action 1: Guest joins waiting room
+                         (
+                           resource.data.status == 'waiting' &&
+                           !('guestUid' in resource.data) &&
+                           request.auth.uid != resource.data.hostUid &&
+                           request.resource.data.guestUid == request.auth.uid &&
+                           request.resource.data.memberUids.size() == 2 &&
+                           !request.resource.data.guestReady &&
+                           !request.resource.data.guestFinished &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'guestUid', 'guestName', 'memberUids', 'guestReady',
+                             'guestFinished', 'guestState', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Host ready / start from waiting
+                         (
+                           request.auth.uid == resource.data.hostUid &&
+                           resource.data.status == 'waiting' &&
+                           request.resource.data.memberUids == resource.data.memberUids &&
+                           request.resource.data.status in ['waiting', 'playing'] &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'hostReady', 'status', 'startedAt', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 3: Guest ready / start from waiting
+                         (
+                           ('guestUid' in resource.data) &&
+                           request.auth.uid == resource.data.guestUid &&
+                           resource.data.status == 'waiting' &&
+                           request.resource.data.memberUids == resource.data.memberUids &&
+                           request.resource.data.status in ['waiting', 'playing'] &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'guestReady', 'status', 'startedAt', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 4: Host live movement / finish / lives sync
+                         (
+                           request.auth.uid == resource.data.hostUid &&
+                           resource.data.status == 'playing' &&
+                           request.resource.data.memberUids == resource.data.memberUids &&
+                           request.resource.data.status in ['playing', 'won', 'lost'] &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'hostState', 'hostFinished', 'teamLives', 'status', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 5: Guest live movement / finish / lives sync
+                         (
+                           ('guestUid' in resource.data) &&
+                           request.auth.uid == resource.data.guestUid &&
+                           resource.data.status == 'playing' &&
+                           request.resource.data.memberUids == resource.data.memberUids &&
+                           request.resource.data.status in ['playing', 'won', 'lost'] &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'guestState', 'guestFinished', 'teamLives', 'status', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 6: Either member restarts back to waiting lobby
+                         (
+                           request.auth.uid in resource.data.memberUids &&
+                           resource.data.status in ['playing', 'won', 'lost'] &&
+                           request.resource.data.memberUids == resource.data.memberUids &&
+                           request.resource.data.status == 'waiting' &&
+                           !request.resource.data.hostReady &&
+                           !request.resource.data.guestReady &&
+                           !request.resource.data.hostFinished &&
+                           !request.resource.data.guestFinished &&
+                           request.resource.data.teamLives == 6 &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'status', 'courseSeed', 'teamLives', 'hostReady', 'guestReady',
+                             'hostFinished', 'guestFinished', 'hostState', 'guestState', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidRoomCode(roomId) && resource.data.hostUid == request.auth.uid;
+    }
+
+    match /users/{userId}/matches/{matchId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       request.auth.uid == userId &&
+                       request.resource.data.userId == request.auth.uid &&
+                       request.resource.data.keys().hasOnly([
+                         'userId', 'roomCode', 'partnerName', 'role',
+                         'outcome', 'elapsedSeconds', 'livesRemaining', 'createdAt'
+                       ]) &&
+                       isValidMatchRecord(request.resource.data);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(matchId) && request.auth.uid == userId;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "DuoRun",
+  "description": "A cute two-player cooperative 3D online multiplayer obstacle-course running game.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

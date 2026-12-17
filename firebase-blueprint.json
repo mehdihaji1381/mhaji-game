@@ -1,0 +1,102 @@
+{
+  "entities": {
+    "PlayerState": {
+      "title": "PlayerState",
+      "description": "Real-time 3D position, velocity, animation state, and course progress for one player.",
+      "type": "object",
+      "properties": {
+        "x": { "type": "number", "description": "Lateral road coordinate (-4.5 to 4.5)." },
+        "y": { "type": "number", "description": "Vertical height coordinate." },
+        "z": { "type": "number", "description": "Forward progress coordinate along the road." },
+        "vx": { "type": "number", "description": "Lateral velocity." },
+        "vy": { "type": "number", "description": "Vertical velocity." },
+        "vz": { "type": "number", "description": "Forward velocity." },
+        "anim": {
+          "type": "string",
+          "enum": ["idle", "run", "jump", "dodge", "fall", "celebrate"],
+          "description": "Current 3D character animation state."
+        },
+        "progress": { "type": "number", "description": "Normalized progress along the obstacle course (0.0 to 1.0)." },
+        "fallen": { "type": "boolean", "description": "Whether the player is currently recovering from a fall." },
+        "coop": {
+          "type": "string",
+          "enum": ["none", "hands", "piggyback"],
+          "description": "Active couple co-op mode (holding hands or piggyback ride)."
+        },
+        "ts": { "type": "integer", "description": "Client monotonic heartbeat timestamp in milliseconds." }
+      },
+      "required": ["x", "y", "z", "vx", "vy", "vz", "anim", "progress", "fallen", "coop", "ts"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "A two-player cooperative obstacle-course game room keyed by its 6-character room code.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "description": "Unique 6-character uppercase room code." },
+        "hostUid": { "type": "string", "description": "Firebase Auth UID of Player One (girl in pink)." },
+        "hostName": { "type": "string", "description": "Display name of Player One." },
+        "guestUid": { "type": "string", "description": "Firebase Auth UID of Player Two (boy with curly hair)." },
+        "guestName": { "type": "string", "description": "Display name of Player Two." },
+        "memberUids": { "type": "array", "description": "List of up to 2 player UIDs in the room." },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "playing", "won", "lost"],
+          "description": "Current lifecycle state of the room."
+        },
+        "courseSeed": { "type": "integer", "description": "Deterministic obstacle course seed." },
+        "teamLives": { "type": "integer", "description": "Remaining shared cooperative hearts (0 to 6)." },
+        "hostReady": { "type": "boolean", "description": "Whether Player One is ready to run." },
+        "guestReady": { "type": "boolean", "description": "Whether Player Two is ready to run." },
+        "hostFinished": { "type": "boolean", "description": "Whether Player One crossed the finish line." },
+        "guestFinished": { "type": "boolean", "description": "Whether Player Two crossed the finish line." },
+        "hostState": { "$ref": "#/entities/PlayerState" },
+        "guestState": { "$ref": "#/entities/PlayerState" },
+        "startedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when the run began." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when the room was created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of the last room update." }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "hostName",
+        "memberUids",
+        "status",
+        "courseSeed",
+        "teamLives",
+        "hostReady",
+        "guestReady",
+        "hostFinished",
+        "guestFinished",
+        "hostState",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Completed cooperative run history stored per authenticated player.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "roomCode": { "type": "string", "description": "Room code played." },
+        "partnerName": { "type": "string", "description": "Teammate display name." },
+        "role": { "type": "string", "enum": ["girl", "boy"], "description": "Character played." },
+        "outcome": { "type": "string", "enum": ["won", "lost"], "description": "Match result." },
+        "elapsedSeconds": { "type": "integer", "description": "Run duration in seconds." },
+        "livesRemaining": { "type": "integer", "description": "Hearts remaining at finish." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of completion." }
+      },
+      "required": ["userId", "roomCode", "partnerName", "role", "outcome", "elapsedSeconds", "livesRemaining", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Real-time two-player cooperative obstacle-course room synchronized between both devices."
+    },
+    "/users/{userId}/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "User-scoped cooperative run history and personal best records."
+    }
+  }
+}

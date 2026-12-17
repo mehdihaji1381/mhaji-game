@@ -1,0 +1,1490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>DuoRun 3D</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: linear-gradient(180deg, #ff9ed2 0%, #c084fc 55%, #7c3aed 100%);
+    touch-action: none;
+  }
+  #canvas-container {
+    width: 100%;
+    height: 100%;
+    position: fixed;
+    inset: 0;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<div id="canvas-container"></div>
+<script src="three.min.js"></script>
+<script>
+(function() {
+  'use strict';
+
+  // ==================== AUDIO ENGINE (WebAudio Kawaii Synth) ====================
+  const AudioSys = {
+    ctx: null,
+    muted: false,
+    bgmPlaying: false,
+    bgmTimer: null,
+    stepIdx: 0,
+    lastFootstepAt: 0,
+
+    ensure() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    },
+
+    setMuted(m) {
+      this.muted = !!m;
+      if (this.muted) this.stopBgm();
+      else if (gameState.status === 'playing') this.startBgm();
+    },
+
+    tone(freq, dur, type = 'sine', vol = 0.12, slideTo = null, delay = 0) {
+      if (this.muted) return;
+      this.ensure();
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), now + dur);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    },
+
+    playJump() {
+      this.tone(340, 0.16, 'sine', 0.15, 700);
+      this.tone(540, 0.12, 'triangle', 0.08, 900, 0.03);
+    },
+
+    playStep() {
+      const now = performance.now();
+      if (now - this.lastFootstepAt < 230) return;
+      this.lastFootstepAt = now;
+      this.tone(180 + Math.random() * 35, 0.045, 'triangle', 0.045, 110);
+    },
+
+    playHit() {
+      this.tone(210, 0.18, 'sawtooth', 0.14, 75);
+      this.tone(140, 0.22, 'square', 0.08, 55, 0.02);
+    },
+
+    playFall() {
+      this.tone(620, 0.45, 'sine', 0.14, 140);
+    },
+
+    playRecover() {
+      this.tone(523.25, 0.12, 'triangle', 0.11, null, 0);
+      this.tone(659.25, 0.12, 'triangle', 0.11, null, 0.08);
+      this.tone(783.99, 0.18, 'triangle', 0.12, null, 0.16);
+    },
+
+    playPad() {
+      this.tone(587.33, 0.14, 'sine', 0.13, null, 0);
+      this.tone(880.00, 0.22, 'sine', 0.13, null, 0.09);
+    },
+
+    playHeart() {
+      this.tone(659.25, 0.11, 'sine', 0.13, null, 0);
+      this.tone(783.99, 0.12, 'sine', 0.13, null, 0.07);
+      this.tone(1046.5, 0.22, 'triangle', 0.14, null, 0.14);
+    },
+
+    playWin() {
+      this.stopBgm();
+      const notes = [523.25, 659.25, 783.99, 1046.5, 987.77, 1046.5];
+      const times = [0, 0.11, 0.22, 0.34, 0.50, 0.64];
+      notes.forEach((n, i) => this.tone(n, i === 5 ? 0.45 : 0.14, 'triangle', 0.16, null, times[i]));
+    },
+
+    playLose() {
+      this.stopBgm();
+      this.tone(392.0, 0.22, 'triangle', 0.13, 349.23, 0);
+      this.tone(329.63, 0.25, 'triangle', 0.13, 293.66, 0.22);
+      this.tone(261.63, 0.45, 'sine', 0.13, 196.0, 0.46);
+    },
+
+    startBgm() {
+      if (this.muted || this.bgmPlaying) return;
+      this.ensure();
+      this.bgmPlaying = true;
+      const melody = [
+        523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 659.25, 587.33,
+        523.25, 587.33, 659.25, 783.99, 659.25, 587.33, 523.25, 392.0
+      ];
+      const bass = [
+        261.63, 0, 196.0, 0, 220.0, 0, 196.0, 0,
+        174.61, 0, 196.0, 0, 261.63, 0, 196.0, 0
+      ];
+      const tick = () => {
+        if (!this.bgmPlaying || this.muted) return;
+        const idx = this.stepIdx % melody.length;
+        if (melody[idx] > 0) this.tone(melody[idx], 0.17, 'triangle', 0.055);
+        if (bass[idx] > 0) this.tone(bass[idx], 0.22, 'sine', 0.05);
+        this.stepIdx++;
+        this.bgmTimer = setTimeout(tick, 240);
+      };
+      tick();
+    },
+
+    stopBgm() {
+      this.bgmPlaying = false;
+      if (this.bgmTimer) {
+        clearTimeout(this.bgmTimer);
+        this.bgmTimer = null;
+      }
+    }
+  };
+
+  // ==================== DETERMINISTIC PRNG ====================
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function() {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // ==================== THREE.JS SCENE SETUP ====================
+  const container = document.getElementById('canvas-container');
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0xeab8ff, 0.0068);
+
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 350);
+  camera.position.set(0, 6.5, -10);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  container.appendChild(renderer.domElement);
+
+  // Dreamy Sky Dome
+  const skyGeo = new THREE.SphereGeometry(260, 24, 16);
+  const skyCanvas = document.createElement('canvas');
+  skyCanvas.width = 4;
+  skyCanvas.height = 256;
+  const sCtx = skyCanvas.getContext('2d');
+  const grad = sCtx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, '#5b21b6');
+  grad.addColorStop(0.35, '#a855f7');
+  grad.addColorStop(0.68, '#f472b6');
+  grad.addColorStop(1.0, '#fde68a');
+  sCtx.fillStyle = grad;
+  sCtx.fillRect(0, 0, 4, 256);
+  const skyTex = new THREE.CanvasTexture(skyCanvas);
+  const skyMesh = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false }));
+  scene.add(skyMesh);
+
+  // Lighting
+  const hemiLight = new THREE.HemisphereLight(0xffe4f5, 0x7e22ce, 0.98);
+  scene.add(hemiLight);
+
+  const dirLight = new THREE.DirectionalLight(0xfff5eb, 1.08);
+  dirLight.position.set(18, 34, -14);
+  dirLight.castShadow = true;
+  dirLight.shadow.mapSize.width = 1024;
+  dirLight.shadow.mapSize.height = 1024;
+  dirLight.shadow.camera.near = 1;
+  dirLight.shadow.camera.far = 140;
+  const d = 32;
+  dirLight.shadow.camera.left = -d;
+  dirLight.shadow.camera.right = d;
+  dirLight.shadow.camera.top = d;
+  dirLight.shadow.camera.bottom = -d;
+  scene.add(dirLight);
+  scene.add(dirLight.target);
+
+  // Decorative floating clouds & stars
+  const decoGroup = new THREE.Group();
+  scene.add(decoGroup);
+  const cloudMat = new THREE.MeshLambertMaterial({ color: 0xfff5fc });
+  const starMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  const floatingDecos = [];
+
+  for (let i = 0; i < 34; i++) {
+    const cloud = new THREE.Group();
+    const puffs = 3 + (i % 3);
+    for (let p = 0; p < puffs; p++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1.4 + (p % 2) * 0.6, 10, 10), cloudMat);
+      m.position.set((p - 1) * 1.4, (p % 2) * 0.4, 0);
+      cloud.add(m);
+    }
+    const side = i % 2 === 0 ? -1 : 1;
+    cloud.position.set(side * (12 + (i * 7) % 24), -2 + ((i * 5) % 16), -15 + i * 7.5);
+    cloud.userData = { baseY: cloud.position.y, phase: i * 0.7 };
+    decoGroup.add(cloud);
+    floatingDecos.push(cloud);
+  }
+
+  for (let i = 0; i < 28; i++) {
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), starMat);
+    const side = i % 2 === 0 ? -1 : 1;
+    star.position.set(side * (8 + (i * 5) % 18), 4 + (i % 9) * 1.4, i * 8);
+    star.userData = { baseY: star.position.y, phase: i * 1.1, isStar: true };
+    decoGroup.add(star);
+    floatingDecos.push(star);
+  }
+
+  // ==================== CHARACTER BUILDERS ====================
+  function makeNameSprite(label, bgColor) {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 68;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = bgColor;
+    ctx.beginPath();
+    const rx = 16, ry = 10, rw = 224, rh = 48, rr = 24;
+    ctx.moveTo(rx + rr, ry);
+    ctx.arcTo(rx + rw, ry, rx + rw, ry + rh, rr);
+    ctx.arcTo(rx + rw, ry + rh, rx, ry + rh, rr);
+    ctx.arcTo(rx, ry + rh, rx, ry, rr);
+    ctx.arcTo(rx, ry, rx + rw, ry, rr);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label.slice(0, 14), 128, 35);
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+    const spr = new THREE.Sprite(mat);
+    spr.scale.set(2.3, 0.6, 1);
+    return spr;
+  }
+
+  function createGirlCharacter() {
+    // Player 1: مروارید - Super cute, short, chubby & round (گرد و قلمبه) in adorable pink outfit!
+    const root = new THREE.Group();
+    const bodyPivot = new THREE.Group();
+    root.add(bodyPivot);
+
+    const skinMat = new THREE.MeshLambertMaterial({ color: 0xffe4ce });
+    const pinkMat = new THREE.MeshLambertMaterial({ color: 0xff4d94 });
+    const softPinkMat = new THREE.MeshLambertMaterial({ color: 0xffa6cf });
+    const pastelPinkMat = new THREE.MeshLambertMaterial({ color: 0xffcde4 });
+    const hairMat = new THREE.MeshLambertMaterial({ color: 0x5c3317 });
+    const whiteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x1e1028 });
+
+    // Plump round chubby torso & puffy flared dress
+    const chubbyBelly = new THREE.Mesh(new THREE.SphereGeometry(0.41, 18, 16), pinkMat);
+    chubbyBelly.scale.set(1.12, 0.94, 1.08);
+    chubbyBelly.position.y = 0.86;
+    chubbyBelly.castShadow = true;
+    bodyPivot.add(chubbyBelly);
+
+    const puffySkirt = new THREE.Mesh(new THREE.ConeGeometry(0.58, 0.44, 20), softPinkMat);
+    puffySkirt.position.y = 0.64;
+    puffySkirt.castShadow = true;
+    bodyPivot.add(puffySkirt);
+
+    // Cute white ruffle hem on the skirt
+    const ruffleHem = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.06, 8, 22), whiteMat);
+    ruffleHem.rotation.x = Math.PI / 2;
+    ruffleHem.position.y = 0.44;
+    bodyPivot.add(ruffleHem);
+
+    // Adorable white Peter-Pan collar + heart badge
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.06, 8, 16), whiteMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 1.16;
+    bodyPivot.add(collar);
+
+    const badge = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), pastelPinkMat);
+    badge.position.set(0, 0.92, 0.42);
+    bodyPivot.add(badge);
+
+    // Big adorable round chubby head!
+    const head = new THREE.Group();
+    head.position.y = 1.48;
+    bodyPivot.add(head);
+
+    const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.44, 20, 18), skinMat);
+    headSphere.scale.set(1.08, 0.96, 1.03);
+    headSphere.castShadow = true;
+    head.add(headSphere);
+
+    // Plump rosy chubby cheeks
+    const cheekMat = new THREE.MeshBasicMaterial({ color: 0xff7eb3 });
+    const cheekL = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), cheekMat);
+    cheekL.scale.set(1.25, 0.85, 0.65);
+    cheekL.position.set(-0.27, -0.07, 0.36);
+    const cheekR = cheekL.clone();
+    cheekR.position.x = 0.27;
+    head.add(cheekL, cheekR);
+
+    // Big sparkly cartoon eyes with white catchlights!
+    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.072, 12, 12), eyeMat);
+    eyeL.position.set(-0.15, 0.03, 0.40);
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.15;
+    const sparkleL = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 8), whiteMat);
+    sparkleL.position.set(-0.13, 0.06, 0.46);
+    const sparkleR = sparkleL.clone();
+    sparkleR.position.x = 0.17;
+    head.add(eyeL, eyeR, sparkleL, sparkleR);
+
+    // Cute hair bob + twin round chubby hair buns + pink ribbons + big bow!
+    const hairTop = new THREE.Mesh(new THREE.SphereGeometry(0.465, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.60), hairMat);
+    hairTop.scale.set(1.08, 0.98, 1.03);
+    hairTop.position.y = 0.05;
+    head.add(hairTop);
+
+    const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.43, 14, 14), hairMat);
+    hairBack.scale.set(1.06, 0.92, 0.85);
+    hairBack.position.set(0, -0.05, -0.14);
+    head.add(hairBack);
+
+    const bunL = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), hairMat);
+    bunL.position.set(-0.42, 0.30, -0.05);
+    const bunR = bunL.clone();
+    bunR.position.x = 0.42;
+    const ribbonL = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.04, 8, 14), pinkMat);
+    ribbonL.rotation.y = Math.PI / 2;
+    ribbonL.position.set(-0.34, 0.25, -0.03);
+    const ribbonR = ribbonL.clone();
+    ribbonR.position.x = 0.34;
+    head.add(bunL, bunR, ribbonL, ribbonR);
+
+    // Big cute pink bow on top!
+    const bowLeft = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.26, 12), pinkMat);
+    bowLeft.rotation.z = Math.PI / 2;
+    bowLeft.position.set(-0.16, 0.44, 0.08);
+    const bowRight = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.26, 12), pinkMat);
+    bowRight.rotation.z = -Math.PI / 2;
+    bowRight.position.set(0.16, 0.44, 0.08);
+    const bowCenter = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), softPinkMat);
+    bowCenter.position.set(0, 0.44, 0.10);
+    head.add(bowLeft, bowRight, bowCenter);
+
+    // Chubby short arms
+    const armL = new THREE.Group();
+    armL.position.set(-0.42, 1.04, 0);
+    const sleeveL = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), softPinkMat);
+    sleeveL.position.y = -0.04;
+    const armLMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.085, 0.30, 10), skinMat);
+    armLMesh.position.y = -0.18;
+    const handL = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), skinMat);
+    handL.position.y = -0.34;
+    armL.add(sleeveL, armLMesh, handL);
+
+    const armR = armL.clone();
+    armR.position.x = 0.42;
+    bodyPivot.add(armL, armR);
+
+    // Short chubby legs + cute pink shoes
+    const legL = new THREE.Group();
+    legL.position.set(-0.18, 0.46, 0);
+    const legLMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.095, 0.34, 10), skinMat);
+    legLMesh.position.y = -0.17;
+    const shoeL = new THREE.Mesh(new THREE.SphereGeometry(0.135, 12, 10), pinkMat);
+    shoeL.scale.set(1.0, 0.72, 1.35);
+    shoeL.position.set(0, -0.38, 0.05);
+    shoeL.castShadow = true;
+    legL.add(legLMesh, shoeL);
+
+    const legR = legL.clone();
+    legR.position.x = 0.18;
+    bodyPivot.add(legL, legR);
+
+    // Cute compact chubby height!
+    bodyPivot.scale.set(0.95, 0.84, 0.95);
+
+    const label = makeNameSprite('مروارید', '#ec4899');
+    label.position.set(0, 2.22, 0);
+    root.add(label);
+
+    return { root, bodyPivot, head, armL, armR, legL, legR, label, baseScale: 0.84 };
+  }
+
+  function createBoyCharacter() {
+    // Player 2: مهدی - Tall handsome cartoon boy with curly hair wearing casual modern clothes
+    const root = new THREE.Group();
+    const bodyPivot = new THREE.Group();
+    root.add(bodyPivot);
+
+    const skinMat = new THREE.MeshLambertMaterial({ color: 0xf7cbb2 });
+    const hoodieMat = new THREE.MeshLambertMaterial({ color: 0x7c3aed });
+    const hoodieAccentMat = new THREE.MeshLambertMaterial({ color: 0xc4b5fd });
+    const jeansMat = new THREE.MeshLambertMaterial({ color: 0x3b82f6 });
+    const hairMat = new THREE.MeshLambertMaterial({ color: 0x3b2314 });
+    const shoeMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x1e1b4b });
+
+    // Casual modern hoodie torso
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.31, 0.72, 14), hoodieMat);
+    torso.position.y = 1.24;
+    torso.castShadow = true;
+    bodyPivot.add(torso);
+
+    // Hoodie pocket + hood collar
+    const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.20, 0.10), hoodieAccentMat);
+    pocket.position.set(0, 1.05, 0.28);
+    bodyPivot.add(pocket);
+
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.08, 8, 16), hoodieAccentMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 1.58;
+    bodyPivot.add(collar);
+
+    // Head
+    const head = new THREE.Group();
+    head.position.y = 1.94;
+    bodyPivot.add(head);
+
+    const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.35, 18, 18), skinMat);
+    headSphere.castShadow = true;
+    head.add(headSphere);
+
+    // Fluffy curly hair clusters!
+    const curlOffsets = [
+      [0, 0.32, 0.02, 0.20], [-0.18, 0.28, 0.08, 0.16], [0.18, 0.28, 0.08, 0.16],
+      [-0.28, 0.16, 0.0, 0.15], [0.28, 0.16, 0.0, 0.15],
+      [0, 0.26, -0.20, 0.19], [-0.16, 0.20, -0.22, 0.16], [0.16, 0.20, -0.22, 0.16],
+      [-0.08, 0.30, 0.22, 0.14], [0.10, 0.31, 0.20, 0.15], [0.02, 0.38, -0.05, 0.16]
+    ];
+    curlOffsets.forEach(([cx, cy, cz, cr]) => {
+      const curl = new THREE.Mesh(new THREE.SphereGeometry(cr, 10, 10), hairMat);
+      curl.position.set(cx, cy, cz);
+      head.add(curl);
+    });
+
+    // Handsome cartoon eyes with catchlights & brows
+    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), eyeMat);
+    eyeL.position.set(-0.12, 0.02, 0.32);
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.12;
+    const spL = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 6), whiteMat);
+    spL.position.set(-0.105, 0.04, 0.365);
+    const spR = spL.clone();
+    spR.position.x = 0.135;
+    head.add(eyeL, eyeR, spL, spR);
+
+    const browL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.025, 0.03), hairMat);
+    browL.position.set(-0.12, 0.10, 0.33);
+    const browR = browL.clone();
+    browR.position.x = 0.12;
+    head.add(browL, browR);
+
+    // Arms
+    const armL = new THREE.Group();
+    armL.position.set(-0.39, 1.50, 0);
+    const sleeveL = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.085, 0.46, 10), hoodieMat);
+    sleeveL.position.y = -0.22;
+    const handL = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), skinMat);
+    handL.position.y = -0.48;
+    armL.add(sleeveL, handL);
+
+    const armR = armL.clone();
+    armR.position.x = 0.39;
+    bodyPivot.add(armL, armR);
+
+    // Tall jeans legs + sneakers
+    const legL = new THREE.Group();
+    legL.position.set(-0.16, 0.86, 0);
+    const jeanL = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.095, 0.72, 10), jeansMat);
+    jeanL.position.y = -0.35;
+    const shoeL = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.15, 0.32), shoeMat);
+    shoeL.position.set(0, -0.76, 0.05);
+    shoeL.castShadow = true;
+    legL.add(jeanL, shoeL);
+
+    const legR = legL.clone();
+    legR.position.x = 0.16;
+    bodyPivot.add(legL, legR);
+
+    bodyPivot.scale.set(1.02, 1.08, 1.02);
+
+    const label = makeNameSprite('مهدی', '#7c3aed');
+    label.position.set(0, 2.74, 0);
+    root.add(label);
+
+    return { root, bodyPivot, head, armL, armR, legL, legR, label, baseScale: 1.08 };
+  }
+
+  // Glowing 3D Heart between Morvarid & Mehdi when holding hands or piggybacking!
+  function createCoopHeart() {
+    const g = new THREE.Group();
+    const hMat = new THREE.MeshBasicMaterial({ color: 0xff3b8d });
+    const l = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), hMat);
+    l.position.set(-0.13, 0.08, 0);
+    const r = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), hMat);
+    r.position.set(0.13, 0.08, 0);
+    const b = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.34, 12), hMat);
+    b.rotation.x = Math.PI;
+    b.position.set(0, -0.10, 0);
+    g.add(l, r, b);
+    g.visible = false;
+    return g;
+  }
+  const coopHeart = createCoopHeart();
+  scene.add(coopHeart);
+
+  function updateCharacterName(charObj, name, bgHex) {
+    if (!charObj || charObj.currentLabel === name) return;
+    charObj.currentLabel = name;
+    const spr = makeNameSprite(name, bgHex);
+    spr.position.copy(charObj.label.position);
+    charObj.root.remove(charObj.label);
+    charObj.label.material.map.dispose();
+    charObj.label.material.dispose();
+    charObj.label = spr;
+    charObj.root.add(spr);
+  }
+
+  function animateCharacter(charObj, anim, t, vx, fallen, coopMode, isGirl) {
+    const bp = charObj.bodyPivot;
+    let targetRotZ = -vx * 0.04;
+    let targetRotX = 0;
+
+    if (fallen || anim === 'fall') {
+      bp.rotation.x += 0.16;
+      bp.rotation.z += 0.12;
+      charObj.armL.rotation.x = -2.4 + Math.sin(t * 16) * 0.7;
+      charObj.armR.rotation.x = -2.4 - Math.sin(t * 16) * 0.7;
+      charObj.legL.rotation.x = Math.sin(t * 14) * 0.8;
+      charObj.legR.rotation.x = -Math.sin(t * 14) * 0.8;
+      return;
+    }
+
+    bp.rotation.x = THREE.MathUtils.lerp(bp.rotation.x, 0, 0.25);
+
+    // Special cute Piggyback ride pose for Morvarid!
+    if (isGirl && (coopMode === 'piggyback' || anim === 'piggy')) {
+      bp.rotation.y = THREE.MathUtils.lerp(bp.rotation.y, 0, 0.2);
+      bp.rotation.z = THREE.MathUtils.lerp(bp.rotation.z, 0, 0.2);
+      bp.rotation.x = THREE.MathUtils.lerp(bp.rotation.x, 0.18, 0.2);
+      bp.position.y = Math.sin(t * 10) * 0.03;
+      // Wrap little arms fondly forward around Mehdi's shoulders!
+      charObj.armL.rotation.x = -1.35;
+      charObj.armR.rotation.x = -1.35;
+      charObj.armL.rotation.z = -0.35;
+      charObj.armR.rotation.z = 0.35;
+      // Tuck little legs comfortably
+      charObj.legL.rotation.x = -0.85;
+      charObj.legR.rotation.x = -0.85;
+      return;
+    }
+
+    if (anim === 'run' || anim === 'dodge') {
+      const s = t * 12;
+      charObj.legL.rotation.x = Math.sin(s) * 0.85;
+      charObj.legR.rotation.x = -Math.sin(s) * 0.85;
+      charObj.armL.rotation.x = -Math.sin(s) * 0.75;
+      charObj.armR.rotation.x = Math.sin(s) * 0.75;
+      charObj.armL.rotation.z = 0.15;
+      charObj.armR.rotation.z = -0.15;
+      bp.position.y = Math.abs(Math.sin(s)) * 0.09;
+      targetRotX = anim === 'dodge' ? 0.16 : 0.10;
+      bp.rotation.x = THREE.MathUtils.lerp(bp.rotation.x, targetRotX, 0.2);
+      bp.rotation.z = THREE.MathUtils.lerp(bp.rotation.z, targetRotZ, 0.22);
+    } else if (anim === 'jump') {
+      charObj.armL.rotation.x = -2.6;
+      charObj.armR.rotation.x = -2.6;
+      charObj.armL.rotation.z = 0.35;
+      charObj.armR.rotation.z = -0.35;
+      charObj.legL.rotation.x = 0.45;
+      charObj.legR.rotation.x = -0.35;
+      bp.position.y = 0;
+      bp.rotation.z = THREE.MathUtils.lerp(bp.rotation.z, targetRotZ, 0.2);
+    } else if (anim === 'celebrate') {
+      const c = t * 9;
+      bp.position.y = Math.abs(Math.sin(c)) * 0.35;
+      bp.rotation.y += 0.04;
+      bp.rotation.z = 0;
+      charObj.armL.rotation.x = -2.7 + Math.sin(c * 2) * 0.3;
+      charObj.armR.rotation.x = -2.7 - Math.sin(c * 2) * 0.3;
+      charObj.legL.rotation.x = Math.sin(c) * 0.3;
+      charObj.legR.rotation.x = -Math.sin(c) * 0.3;
+    } else {
+      bp.rotation.y = THREE.MathUtils.lerp(bp.rotation.y, 0, 0.15);
+      bp.rotation.z = THREE.MathUtils.lerp(bp.rotation.z, 0, 0.15);
+      bp.position.y = Math.sin(t * 3.5) * 0.03;
+      charObj.armL.rotation.x = Math.sin(t * 2.5) * 0.08;
+      charObj.armR.rotation.x = -Math.sin(t * 2.5) * 0.08;
+      charObj.armL.rotation.z = 0.12;
+      charObj.armR.rotation.z = -0.12;
+      charObj.legL.rotation.x = THREE.MathUtils.lerp(charObj.legL.rotation.x, 0, 0.2);
+      charObj.legR.rotation.x = THREE.MathUtils.lerp(charObj.legR.rotation.x, 0, 0.2);
+    }
+
+    // Override inner arm when Holding Hands!
+    if (coopMode === 'hands') {
+      const innerSide = (girlChar.root.position.x > boyChar.root.position.x) ? -1 : 1;
+      if (isGirl) {
+        if (innerSide < 0) {
+          charObj.armL.rotation.z = 0.85;
+          charObj.armL.rotation.x = -0.35;
+        } else {
+          charObj.armR.rotation.z = -0.85;
+          charObj.armR.rotation.x = -0.35;
+        }
+      } else {
+        if (innerSide < 0) {
+          charObj.armR.rotation.z = -0.85;
+          charObj.armR.rotation.x = -0.35;
+        } else {
+          charObj.armL.rotation.z = 0.85;
+          charObj.armL.rotation.x = -0.35;
+        }
+      }
+    }
+  }
+
+  // ==================== COURSE & OBSTACLES ====================
+  const FINISH_Z = 210;
+  const ROAD_HALF_W = 4.4;
+  const courseGroup = new THREE.Group();
+  scene.add(courseGroup);
+
+  let roadSegments = [];
+  let hurdles = [];
+  let movingBarriers = [];
+  let rotatingBars = [];
+  let jumpPlatforms = [];
+  let coopBridges = [];
+  const checkpoints = [0, 52, 106, 160];
+
+  function clearCourse() {
+    while (courseGroup.children.length > 0) {
+      courseGroup.remove(courseGroup.children[0]);
+    }
+    roadSegments = [];
+    hurdles = [];
+    movingBarriers = [];
+    rotatingBars = [];
+    jumpPlatforms = [];
+    coopBridges = [];
+  }
+
+  function addRoadDeck(zStart, zEnd, xMin = -ROAD_HALF_W, xMax = ROAD_HALF_W, y = 0, colorHex = 0xfce7f3) {
+    const len = zEnd - zStart;
+    const width = xMax - xMin;
+    const deckMat = new THREE.MeshLambertMaterial({ color: colorHex });
+    const trimMat = new THREE.MeshLambertMaterial({ color: 0xa855f7 });
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(width, 0.6, len), deckMat);
+    deck.position.set((xMin + xMax) / 2, y - 0.3, zStart + len / 2);
+    deck.receiveShadow = true;
+    courseGroup.add(deck);
+
+    const curbL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.72, len), trimMat);
+    curbL.position.set(xMin - 0.14, y - 0.25, zStart + len / 2);
+    const curbR = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.72, len), trimMat);
+    curbR.position.set(xMax + 0.14, y - 0.25, zStart + len / 2);
+    courseGroup.add(curbL, curbR);
+
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf472b6 });
+    for (let z = zStart + 1.5; z < zEnd - 1; z += 4) {
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, 1.8), stripeMat);
+      dash.position.set(0, y + 0.02, z);
+      courseGroup.add(dash);
+    }
+
+    roadSegments.push({ zStart, zEnd, xMin, xMax, y });
+  }
+
+  function buildCourse(seed) {
+    clearCourse();
+    const rng = mulberry32(seed || 123456);
+
+    addRoadDeck(-4, 34, -ROAD_HALF_W, ROAD_HALF_W, 0, 0xfdf2f8);
+    const startArchMat = new THREE.MeshLambertMaterial({ color: 0xf472b6 });
+    const startPillarL = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 4.5, 10), startArchMat);
+    startPillarL.position.set(-ROAD_HALF_W, 2.25, 0);
+    const startPillarR = startPillarL.clone();
+    startPillarR.position.x = ROAD_HALF_W;
+    const startTop = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.6, 0.5), new THREE.MeshLambertMaterial({ color: 0xa855f7 }));
+    startTop.position.set(0, 4.5, 0);
+    courseGroup.add(startPillarL, startPillarR, startTop);
+
+    const hurdleMat = new THREE.MeshLambertMaterial({ color: 0xfb7185 });
+    const hurdleStripeMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    function spawnHurdle(x, z, w = 3.2) {
+      const g = new THREE.Group();
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.72, 0.42), hurdleMat);
+      bar.position.y = 0.36;
+      bar.castShadow = true;
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.18, 0.44), hurdleStripeMat);
+      stripe.position.y = 0.54;
+      g.add(bar, stripe);
+      g.position.set(x, 0, z);
+      courseGroup.add(g);
+      hurdles.push({ x, z, w, h: 0.75, d: 0.5, mesh: g });
+    }
+
+    spawnHurdle(-2.1, 12, 3.3);
+    spawnHurdle(2.1, 12, 3.3);
+    spawnHurdle(rng() > 0.5 ? -2.0 : 2.0, 22, 3.6);
+    spawnHurdle(-2.2, 29, 2.8);
+    spawnHurdle(2.2, 29, 2.8);
+
+    const platMat = new THREE.MeshLambertMaterial({ color: 0xf9a8d4 });
+    const springMat = new THREE.MeshLambertMaterial({ color: 0xfde047 });
+    function spawnPlatform(x, y, z, w, d, isSpring = false) {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, 0.5, d),
+        isSpring ? springMat : platMat
+      );
+      mesh.position.set(x, y - 0.25, z);
+      mesh.receiveShadow = true;
+      mesh.castShadow = true;
+      courseGroup.add(mesh);
+      jumpPlatforms.push({ x, y, z, w, d, isSpring, mesh });
+    }
+
+    spawnPlatform(-2.0, 0.25, 37, 2.8, 3.0, false);
+    spawnPlatform(2.0, 0.25, 37, 2.8, 3.0, false);
+
+    addRoadDeck(40, 90, -ROAD_HALF_W, ROAD_HALF_W, 0, 0xf3e8ff);
+
+    function spawnMovingBarrier(z, amp, speed, phase, w = 3.2) {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, 1.55, 0.65),
+        new THREE.MeshLambertMaterial({ color: 0x9333ea })
+      );
+      mesh.position.set(0, 0.78, z);
+      mesh.castShadow = true;
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, 0.25, 0.68), new THREE.MeshBasicMaterial({ color: 0xf9a8d4 }));
+      trim.position.y = 0.45;
+      mesh.add(trim);
+      courseGroup.add(mesh);
+      movingBarriers.push({ baseZ: z, y: 0, w, h: 1.55, d: 0.68, amp, speed, phase, mesh });
+    }
+
+    spawnMovingBarrier(50, 2.7, 2.0, rng() * Math.PI * 2, 3.2);
+    spawnMovingBarrier(60, 2.9, 2.4, rng() * Math.PI * 2 + 1.5, 3.4);
+
+    function spawnRotatingObstacle(x, z, len, speed, phase) {
+      const pivot = new THREE.Group();
+      pivot.position.set(x, 0.55, z);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 1.4, 12), new THREE.MeshLambertMaterial({ color: 0xf43f5e }));
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, len, 10), new THREE.MeshLambertMaterial({ color: 0xfbbf24 }));
+      bar.rotation.z = Math.PI / 2;
+      bar.castShadow = true;
+      pivot.add(hub, bar);
+      courseGroup.add(pivot);
+      rotatingBars.push({ x, y: 0.55, z, len, r: 0.35, speed, phase, mesh: pivot });
+    }
+
+    spawnRotatingObstacle(0, 72, 7.6, 2.1, rng() * Math.PI);
+    spawnHurdle(-2.1, 83, 3.0);
+    spawnHurdle(2.1, 83, 3.0);
+
+    spawnPlatform(-2.1, 0.4, 93.5, 2.8, 3.2, false);
+    spawnPlatform(2.1, 0.4, 93.5, 2.8, 3.2, false);
+    spawnPlatform(-1.8, 0.9, 98.5, 2.8, 3.2, true);
+    spawnPlatform(1.8, 0.9, 98.5, 2.8, 3.2, true);
+
+    addRoadDeck(104, 122, -ROAD_HALF_W, ROAD_HALF_W, 0, 0xfce7f3);
+
+    const padL = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.2, 0.16, 18), new THREE.MeshBasicMaterial({ color: 0xf472b6 }));
+    padL.position.set(-2.1, 0.08, 118.5);
+    const padR = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.2, 0.16, 18), new THREE.MeshBasicMaterial({ color: 0xa855f7 }));
+    padR.position.set(2.1, 0.08, 118.5);
+    const bridgeMesh = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.5, 12), new THREE.MeshLambertMaterial({ color: 0xfde047, transparent: true, opacity: 0.35 }));
+    bridgeMesh.position.set(0, -0.25, 128);
+    courseGroup.add(padL, padR, bridgeMesh);
+    coopBridges.push({
+      padZ: 118.5,
+      bridgeStart: 122,
+      bridgeEnd: 134,
+      leftPadMesh: padL,
+      rightPadMesh: padR,
+      bridgeMesh,
+      leftLit: false,
+      rightLit: false,
+      unlocked: false
+    });
+
+    addRoadDeck(134, 168, -ROAD_HALF_W, ROAD_HALF_W, 0, 0xf5d0fe);
+    spawnMovingBarrier(142, 2.8, 2.6, 0.5, 3.5);
+    spawnRotatingObstacle(-1.9, 152, 4.4, 2.5, 0.2);
+    spawnRotatingObstacle(1.9, 152, 4.4, -2.5, 1.8);
+    spawnHurdle(0, 162, 7.2);
+
+    spawnPlatform(-2.0, 0.5, 171.5, 3.0, 3.4, true);
+    spawnPlatform(2.0, 0.5, 171.5, 3.0, 3.4, true);
+    spawnPlatform(0, 1.1, 177.5, 5.2, 3.4, false);
+
+    addRoadDeck(182, 220, -ROAD_HALF_W, ROAD_HALF_W, 0, 0xfdf4ff);
+    spawnMovingBarrier(192, 3.0, 2.8, 1.1, 3.4);
+    spawnHurdle(-2.1, 200, 3.2);
+    spawnHurdle(2.1, 200, 3.2);
+
+    const finStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(8.8, 0.05, 1.8),
+      new THREE.MeshBasicMaterial({ color: 0xfde047 })
+    );
+    finStrip.position.set(0, 0.03, FINISH_Z);
+    courseGroup.add(finStrip);
+
+    const archColors = [0xf43f5e, 0xf97316, 0xfacc15, 0x4ade80, 0x60a5fa, 0xa855f7];
+    archColors.forEach((col, idx) => {
+      const torus = new THREE.Mesh(
+        new THREE.TorusGeometry(4.8 - idx * 0.28, 0.16, 10, 28, Math.PI),
+        new THREE.MeshBasicMaterial({ color: col })
+      );
+      torus.position.set(0, 0.2, FINISH_Z);
+      courseGroup.add(torus);
+    });
+  }
+
+  buildCourse(123456);
+
+  // ==================== CHARACTERS & GAME STATE ====================
+  const girlChar = createGirlCharacter();
+  const boyChar = createBoyCharacter();
+  scene.add(girlChar.root);
+  scene.add(boyChar.root);
+
+  const localChar = () => (gameState.myRole === 'girl' ? girlChar : boyChar);
+  const remoteChar = () => (gameState.myRole === 'girl' ? boyChar : girlChar);
+
+  const gameState = {
+    roomCode: '',
+    myRole: 'girl',
+    status: 'waiting',
+    courseSeed: 123456,
+    teamLives: 6,
+    hostName: 'مروارید',
+    guestName: 'مهدی',
+    hasGuest: false,
+    hostFinished: false,
+    guestFinished: false,
+    startTimeMs: 0,
+    local: {
+      x: 1.5, y: 0, z: 0,
+      vx: 0, vy: 0, vz: 0,
+      anim: 'idle',
+      grounded: true,
+      fallen: false,
+      fallTimer: 0,
+      invulnTimer: 0,
+      stunTimer: 0,
+      checkpointZ: 0,
+      finished: false,
+      coop: 'none',
+      piggyCooldown: 0
+    },
+    remote: {
+      x: -1.5, y: 0, z: 0,
+      vx: 0, vy: 0, vz: 0,
+      anim: 'idle',
+      fallen: false,
+      coop: 'none',
+      targetX: -1.5, targetY: 0, targetZ: 0,
+      lastRecvMs: 0
+    },
+    input: {
+      left: false,
+      right: false,
+      up: false,
+      down: false,
+      jumpQueued: false
+    }
+  };
+
+  function resetLocalPlayer() {
+    const startX = gameState.myRole === 'girl' ? 1.5 : -1.5;
+    Object.assign(gameState.local, {
+      x: startX, y: 0, z: 0,
+      vx: 0, vy: 0, vz: 0,
+      anim: 'idle',
+      grounded: true,
+      fallen: false,
+      fallTimer: 0,
+      invulnTimer: 0,
+      stunTimer: 0,
+      checkpointZ: 0,
+      finished: false,
+      coop: 'none',
+      piggyCooldown: 0
+    });
+    const remX = gameState.myRole === 'girl' ? -1.5 : 1.5;
+    Object.assign(gameState.remote, {
+      x: remX, y: 0, z: 0,
+      vx: 0, vy: 0, vz: 0,
+      anim: 'idle',
+      fallen: false,
+      coop: 'none',
+      targetX: remX, targetY: 0, targetZ: 0
+    });
+  }
+  resetLocalPlayer();
+
+  // ==================== INPUT & COUPLE CO-OP ACTIONS ====================
+  window.setTouchInput = function(action, pressed) {
+    AudioSys.ensure();
+    if (action === 'left') gameState.input.left = !!pressed;
+    else if (action === 'right') gameState.input.right = !!pressed;
+    else if (action === 'jump' && pressed) gameState.input.jumpQueued = true;
+  };
+
+  window.toggleHoldHands = function() {
+    AudioSys.ensure();
+    if (gameState.status !== 'playing' || !gameState.hasGuest || gameState.local.fallen) return;
+    if (gameState.local.coop === 'hands') {
+      gameState.local.coop = 'none';
+    } else if (gameState.local.coop === 'none') {
+      gameState.local.coop = 'hands';
+      AudioSys.playHeart();
+    }
+    emitLocalState(true);
+  };
+
+  window.togglePiggyback = function() {
+    AudioSys.ensure();
+    if (gameState.status !== 'playing' || !gameState.hasGuest || gameState.local.fallen) return;
+    if (gameState.myRole !== 'girl') return; // Morvarid rides on Mehdi's back!
+    const p = gameState.local;
+    const rem = gameState.remote;
+    if (p.coop === 'piggyback') {
+      p.coop = 'none';
+      p.vy = 10.5;
+      p.grounded = false;
+      p.piggyCooldown = 0.7;
+      AudioSys.playJump();
+    } else {
+      const dist = Math.hypot(p.x - rem.x, p.z - rem.z);
+      if (dist <= 5.5 && !rem.fallen) {
+        p.coop = 'piggyback';
+        p.x = rem.x;
+        p.y = rem.y + 1.15;
+        p.z = rem.z - 0.34;
+        p.vx = 0; p.vy = 0; p.vz = 0;
+        AudioSys.playHeart();
+      }
+    }
+    emitLocalState(true);
+  };
+
+  window.setAudioMuted = function(muted) {
+    AudioSys.setMuted(muted);
+  };
+
+  window.addEventListener('keydown', (e) => {
+    AudioSys.ensure();
+    const k = e.code;
+    if (k === 'ArrowLeft' || k === 'KeyA') gameState.input.left = true;
+    if (k === 'ArrowRight' || k === 'KeyD') gameState.input.right = true;
+    if (k === 'ArrowUp' || k === 'KeyW') gameState.input.up = true;
+    if (k === 'ArrowDown' || k === 'KeyS') gameState.input.down = true;
+    if (k === 'Space') {
+      gameState.input.jumpQueued = true;
+      e.preventDefault();
+    }
+    if (k === 'KeyH' || k === 'KeyE') window.toggleHoldHands();
+    if (k === 'KeyF') window.togglePiggyback();
+  });
+
+  window.addEventListener('keyup', (e) => {
+    const k = e.code;
+    if (k === 'ArrowLeft' || k === 'KeyA') gameState.input.left = false;
+    if (k === 'ArrowRight' || k === 'KeyD') gameState.input.right = false;
+    if (k === 'ArrowUp' || k === 'KeyW') gameState.input.up = false;
+    if (k === 'ArrowDown' || k === 'KeyS') gameState.input.down = false;
+  });
+
+  // ==================== ANDROID BRIDGE SYNC ====================
+  let lastSyncSentAt = 0;
+
+  function emitLocalState(force = false, lifeDelta = 0) {
+    const now = performance.now();
+    if (!force && now - lastSyncSentAt < 75) return;
+    lastSyncSentAt = now;
+
+    if (window.DuoRunBridge && typeof window.DuoRunBridge.onLocalState === 'function') {
+      const p = gameState.local;
+      const progress = Math.max(0, Math.min(1, p.z / FINISH_Z));
+      const payload = {
+        x: Number(p.x.toFixed(3)),
+        y: Number(p.y.toFixed(3)),
+        z: Number(p.z.toFixed(3)),
+        vx: Number(p.vx.toFixed(2)),
+        vy: Number(p.vy.toFixed(2)),
+        vz: Number(p.vz.toFixed(2)),
+        anim: p.anim,
+        progress: Number(progress.toFixed(4)),
+        fallen: !!p.fallen,
+        coop: p.coop || 'none',
+        ts: Math.floor(Date.now()),
+        finished: !!p.finished,
+        lifeLost: lifeDelta > 0
+      };
+      window.DuoRunBridge.onLocalState(JSON.stringify(payload));
+    }
+  }
+
+  window.onRoomStateFromAndroid = function(jsonStr) {
+    try {
+      const r = JSON.parse(jsonStr);
+      const prevStatus = gameState.status;
+      if (r.courseSeed && r.courseSeed !== gameState.courseSeed) {
+        gameState.courseSeed = r.courseSeed;
+        buildCourse(r.courseSeed);
+      }
+      gameState.roomCode = r.roomCode || '';
+      gameState.myRole = r.myRole || 'girl';
+      gameState.status = r.status || 'waiting';
+      gameState.teamLives = typeof r.teamLives === 'number' ? r.teamLives : 6;
+      gameState.hostName = r.hostName || 'مروارید';
+      gameState.guestName = r.guestName || 'مهدی';
+      gameState.hasGuest = !!r.hasGuest;
+      gameState.hostFinished = !!r.hostFinished;
+      gameState.guestFinished = !!r.guestFinished;
+
+      updateCharacterName(girlChar, 'مروارید', '#ec4899');
+      updateCharacterName(boyChar, gameState.hasGuest ? 'مهدی' : 'منتظر مهدی...', '#7c3aed');
+      boyChar.root.visible = gameState.hasGuest || gameState.myRole === 'boy';
+
+      if (prevStatus !== 'playing' && gameState.status === 'playing') {
+        resetLocalPlayer();
+        gameState.startTimeMs = performance.now();
+        AudioSys.startBgm();
+      } else if (prevStatus !== 'won' && gameState.status === 'won') {
+        AudioSys.playWin();
+      } else if (prevStatus !== 'lost' && gameState.status === 'lost') {
+        AudioSys.playLose();
+      } else if (prevStatus !== 'waiting' && gameState.status === 'waiting') {
+        resetLocalPlayer();
+        AudioSys.stopBgm();
+      }
+
+      const rem = gameState.myRole === 'girl' ? r.guestState : r.hostState;
+      if (rem) {
+        gameState.remote.targetX = rem.x;
+        gameState.remote.targetY = rem.y;
+        gameState.remote.targetZ = rem.z;
+        gameState.remote.vx = rem.vx || 0;
+        gameState.remote.vy = rem.vy || 0;
+        gameState.remote.vz = rem.vz || 0;
+        gameState.remote.anim = rem.anim || 'idle';
+        gameState.remote.fallen = !!rem.fallen;
+        gameState.remote.coop = rem.coop || 'none';
+        gameState.remote.lastRecvMs = performance.now();
+      }
+    } catch (err) {
+      console.error('Room parse error', err);
+    }
+  };
+
+  // ==================== PHYSICS & COLLISIONS ====================
+  function getFloorHeightAt(x, z) {
+    let bestY = null;
+    for (let i = 0; i < roadSegments.length; i++) {
+      const s = roadSegments[i];
+      if (x >= s.xMin - 0.32 && x <= s.xMax + 0.32 && z >= s.zStart - 0.25 && z <= s.zEnd + 0.25) {
+        if (bestY === null || s.y > bestY) bestY = s.y;
+      }
+    }
+    for (let i = 0; i < jumpPlatforms.length; i++) {
+      const p = jumpPlatforms[i];
+      if (Math.abs(x - p.x) <= p.w / 2 + 0.3 && Math.abs(z - p.z) <= p.d / 2 + 0.3) {
+        if (bestY === null || p.y > bestY) bestY = p.y;
+      }
+    }
+    for (let i = 0; i < coopBridges.length; i++) {
+      const b = coopBridges[i];
+      if (b.unlocked && Math.abs(x) <= 4.3 && z >= b.bridgeStart - 0.2 && z <= b.bridgeEnd + 0.2) {
+        if (bestY === null || 0 > bestY) bestY = 0;
+      }
+    }
+    return bestY;
+  }
+
+  function updateLocalPhysics(dt) {
+    const p = gameState.local;
+    const rem = gameState.remote;
+
+    if (gameState.status !== 'playing') {
+      p.anim = (gameState.status === 'won') ? 'celebrate' : 'idle';
+      return;
+    }
+
+    if (p.invulnTimer > 0) p.invulnTimer -= dt;
+    if (p.stunTimer > 0) p.stunTimer -= dt;
+    if (p.piggyCooldown > 0) p.piggyCooldown -= dt;
+
+    for (let i = 0; i < checkpoints.length; i++) {
+      if (p.z >= checkpoints[i] && checkpoints[i] > p.checkpointZ) {
+        p.checkpointZ = checkpoints[i];
+      }
+    }
+
+    if (p.fallen) {
+      p.coop = 'none';
+      p.fallTimer -= dt;
+      p.vy -= 26 * dt;
+      p.y += p.vy * dt;
+      p.anim = 'fall';
+      if (p.fallTimer <= 0) {
+        p.fallen = false;
+        p.x = gameState.myRole === 'girl' ? 1.4 : -1.4;
+        p.y = 0.8;
+        p.z = p.checkpointZ + 1.0;
+        p.vx = 0; p.vy = 0; p.vz = 0;
+        p.invulnTimer = 1.4;
+        p.anim = 'idle';
+        AudioSys.playRecover();
+        emitLocalState(true);
+      }
+      return;
+    }
+
+    if (p.finished) {
+      p.vx = 0; p.vz = 0; p.vy = 0;
+      if (p.coop !== 'piggyback') p.y = 0;
+      p.anim = 'celebrate';
+      return;
+    }
+
+    // If partner fell while holding hands / piggybacking, release cleanly
+    if (rem.fallen && p.coop !== 'none') {
+      p.coop = 'none';
+    }
+
+    // Auto-join hands if partner toggled Hold Hands while close!
+    if (gameState.hasGuest && p.coop === 'none' && rem.coop === 'hands' && !rem.fallen) {
+      if (Math.hypot(p.x - rem.x, p.z - rem.z) < 6.0) {
+        p.coop = 'hands';
+        AudioSys.playHeart();
+      }
+    }
+
+    // PIGGYBACK RIDE MODE (Morvarid riding on Mehdi's back!)
+    if (gameState.myRole === 'girl' && p.coop === 'piggyback') {
+      if (gameState.input.jumpQueued) {
+        gameState.input.jumpQueued = false;
+        p.coop = 'none';
+        p.vy = 11.8;
+        p.grounded = false;
+        p.piggyCooldown = 0.7;
+        AudioSys.playJump();
+        emitLocalState(true);
+      } else {
+        p.x = THREE.MathUtils.lerp(p.x, rem.x, 18 * dt);
+        p.y = THREE.MathUtils.lerp(p.y, rem.y + 1.15, 18 * dt);
+        p.z = THREE.MathUtils.lerp(p.z, rem.z - 0.34, 18 * dt);
+        p.vx = rem.vx; p.vy = rem.vy; p.vz = rem.vz;
+        p.anim = 'piggy';
+        if (p.z >= FINISH_Z && !p.finished) {
+          p.finished = true;
+          p.z = FINISH_Z + 1.0;
+          p.coop = 'none';
+          p.anim = 'celebrate';
+          emitLocalState(true);
+          return;
+        }
+        emitLocalState(false);
+        return;
+      }
+    }
+
+    // Steering & running
+    const moveDir = (gameState.input.right ? 1 : 0) - (gameState.input.left ? 1 : 0);
+    const targetVx = -moveDir * 6.8;
+    p.vx = THREE.MathUtils.lerp(p.vx, targetVx, 12 * dt);
+
+    let forwardSpeed = 8.4;
+    if (gameState.input.up) forwardSpeed = 10.2;
+    if (gameState.input.down) forwardSpeed = 5.0;
+    if (p.stunTimer > 0) forwardSpeed = -3.0;
+    p.vz = THREE.MathUtils.lerp(p.vz, forwardSpeed, 10 * dt);
+
+    // Jump
+    if (gameState.input.jumpQueued) {
+      gameState.input.jumpQueued = false;
+      if (p.grounded) {
+        p.vy = 11.4;
+        p.grounded = false;
+        AudioSys.playJump();
+        emitLocalState(true);
+      }
+    }
+
+    p.vy -= 26.0 * dt;
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+    const prevY = p.y;
+    p.y += p.vy * dt;
+
+    // HOLD HANDS MAGNETIC TETHER: pulls both side-by-side smoothly!
+    if (gameState.hasGuest && p.coop === 'hands' && !rem.fallen) {
+      const sideOffset = gameState.myRole === 'girl' ? 0.62 : -0.62;
+      const desiredX = rem.x + sideOffset;
+      const desiredZ = rem.z;
+      p.x = THREE.MathUtils.lerp(p.x, desiredX, 4.5 * dt);
+      p.z = THREE.MathUtils.lerp(p.z, desiredZ, 5.2 * dt);
+    }
+
+    // Girl jumps onto Boy's back (Piggyback landing detection!)
+    if (gameState.myRole === 'girl' && gameState.hasGuest && p.piggyCooldown <= 0 && !rem.fallen && p.vy <= 3.0) {
+      const distXZ = Math.hypot(p.x - rem.x, p.z - rem.z);
+      if (distXZ < 1.35 && p.y >= rem.y + 0.45 && p.y <= rem.y + 2.35) {
+        p.coop = 'piggyback';
+        p.x = rem.x;
+        p.y = rem.y + 1.15;
+        p.z = rem.z - 0.34;
+        p.vy = 0;
+        p.anim = 'piggy';
+        AudioSys.playHeart();
+        emitLocalState(true);
+        return;
+      }
+    }
+
+    // Floor collision
+    const floorY = getFloorHeightAt(p.x, p.z);
+    if (floorY !== null && prevY >= floorY - 0.35 && p.y <= floorY && p.vy <= 0) {
+      p.y = floorY;
+      p.vy = 0;
+      p.grounded = true;
+      for (let i = 0; i < jumpPlatforms.length; i++) {
+        const jp = jumpPlatforms[i];
+        if (jp.isSpring && Math.abs(p.x - jp.x) <= jp.w / 2 + 0.3 && Math.abs(p.z - jp.z) <= jp.d / 2 + 0.3) {
+          p.vy = 14.5;
+          p.grounded = false;
+          AudioSys.playJump();
+        }
+      }
+    } else if (floorY === null || p.y > floorY + 0.05) {
+      p.grounded = false;
+    }
+
+    // Fall into cloud abyss
+    if (p.y < -4.2) {
+      p.fallen = true;
+      p.coop = 'none';
+      p.fallTimer = 1.1;
+      p.anim = 'fall';
+      AudioSys.playFall();
+      emitLocalState(true, 1);
+      return;
+    }
+
+    // Obstacle collisions
+    if (p.invulnTimer <= 0 && p.stunTimer <= 0) {
+      for (let i = 0; i < hurdles.length; i++) {
+        const h = hurdles[i];
+        if (Math.abs(p.x - h.x) < h.w / 2 + 0.28 && Math.abs(p.z - h.z) < h.d / 2 + 0.28 && p.y < h.h - 0.08) {
+          p.stunTimer = 0.28;
+          p.vy = 4.5;
+          p.z -= 0.7;
+          AudioSys.playHit();
+          break;
+        }
+      }
+      for (let i = 0; i < movingBarriers.length; i++) {
+        const mb = movingBarriers[i];
+        const bx = mb.mesh.position.x;
+        if (Math.abs(p.x - bx) < mb.w / 2 + 0.3 && Math.abs(p.z - mb.baseZ) < mb.d / 2 + 0.3 && p.y < mb.h) {
+          p.stunTimer = 0.34;
+          p.vy = 4.0;
+          p.z -= 1.0;
+          AudioSys.playHit();
+          break;
+        }
+      }
+      for (let i = 0; i < rotatingBars.length; i++) {
+        const rb = rotatingBars[i];
+        const dx = p.x - rb.x;
+        const dz = p.z - rb.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < rb.len / 2 + 0.25 && p.y < 0.95) {
+          const angle = rb.mesh.rotation.y;
+          const dirX = Math.cos(angle);
+          const dirZ = -Math.sin(angle);
+          const perp = Math.abs(dx * dirZ - dz * dirX);
+          if (perp < 0.42) {
+            p.stunTimer = 0.32;
+            p.vy = 4.8;
+            p.z -= 0.9;
+            AudioSys.playHit();
+            break;
+          }
+        }
+      }
+    }
+
+    if (!p.grounded) p.anim = 'jump';
+    else if (Math.abs(p.vx) > 2.0) { p.anim = 'dodge'; AudioSys.playStep(); }
+    else if (Math.abs(p.vz) > 1.0) { p.anim = 'run'; AudioSys.playStep(); }
+    else p.anim = 'idle';
+
+    if (p.z >= FINISH_Z && !p.finished) {
+      p.finished = true;
+      p.z = FINISH_Z + 1.0;
+      p.coop = 'none';
+      p.anim = 'celebrate';
+      emitLocalState(true);
+      return;
+    }
+
+    emitLocalState(false);
+  }
+
+  function updateObstaclesAndCoop(simSec) {
+    for (let i = 0; i < movingBarriers.length; i++) {
+      const mb = movingBarriers[i];
+      mb.mesh.position.x = Math.sin(simSec * mb.speed + mb.phase) * mb.amp;
+    }
+    for (let i = 0; i < rotatingBars.length; i++) {
+      const rb = rotatingBars[i];
+      rb.mesh.rotation.y = simSec * rb.speed + rb.phase;
+    }
+
+    const gPos = girlChar.root.position;
+    const bPos = boyChar.root.position;
+    for (let i = 0; i < coopBridges.length; i++) {
+      const cb = coopBridges[i];
+      if (!cb.unlocked) {
+        const gOnL = Math.hypot(gPos.x - (-2.1), gPos.z - cb.padZ) < 1.7 || Math.hypot(bPos.x - (-2.1), bPos.z - cb.padZ) < 1.7;
+        const bOnR = Math.hypot(bPos.x - 2.1, bPos.z - cb.padZ) < 1.7 || Math.hypot(gPos.x - 2.1, gPos.z - cb.padZ) < 1.7;
+        if (gOnL && !cb.leftLit) { cb.leftLit = true; AudioSys.playPad(); cb.leftPadMesh.material.color.setHex(0x4ade80); }
+        if (bOnR && !cb.rightLit) { cb.rightLit = true; AudioSys.playPad(); cb.rightPadMesh.material.color.setHex(0x4ade80); }
+        if (cb.leftLit && cb.rightLit) {
+          cb.unlocked = true;
+          cb.bridgeMesh.material.opacity = 1.0;
+          cb.bridgeMesh.material.color.setHex(0x4ade80);
+          AudioSys.playRecover();
+        }
+      }
+    }
+  }
+
+  // ==================== MAIN RENDER LOOP ====================
+  let lastTime = performance.now();
+  const camTargetLook = new THREE.Vector3();
+  const camDesiredPos = new THREE.Vector3();
+
+  function animate(now) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    const t = now / 1000;
+    const simSec = gameState.status === 'playing' ? (now - gameState.startTimeMs) / 1000 : t;
+
+    updateObstaclesAndCoop(simSec);
+    updateLocalPhysics(dt);
+
+    const rem = gameState.remote;
+    const sinceRecv = Math.min(0.25, (now - rem.lastRecvMs) / 1000);
+    const predX = rem.targetX + rem.vx * sinceRecv * 0.5;
+    const predY = rem.targetY + rem.vy * sinceRecv * 0.3;
+    const predZ = rem.targetZ + rem.vz * sinceRecv * 0.6;
+    rem.x = THREE.MathUtils.lerp(rem.x, predX, 12 * dt);
+    rem.y = THREE.MathUtils.lerp(rem.y, predY, 12 * dt);
+    rem.z = THREE.MathUtils.lerp(rem.z, predZ, 12 * dt);
+
+    const lc = localChar();
+    const rc = remoteChar();
+    lc.root.position.set(gameState.local.x, gameState.local.y, gameState.local.z);
+    lc.bodyPivot.visible = gameState.local.invulnTimer <= 0 || Math.floor(t * 14) % 2 === 0;
+
+    // If Morvarid is piggybacking on remote Mehdi or remote Morvarid is piggybacking on local Mehdi, snap seamlessly!
+    if (gameState.myRole === 'boy' && rem.coop === 'piggyback') {
+      rc.root.position.set(gameState.local.x, gameState.local.y + 1.15, gameState.local.z - 0.34);
+    } else {
+      rc.root.position.set(rem.x, rem.y, rem.z);
+    }
+
+    const activeCoop = (gameState.local.coop !== 'none') ? gameState.local.coop : rem.coop;
+    animateCharacter(lc, gameState.local.anim, t, gameState.local.vx, gameState.local.fallen, activeCoop, gameState.myRole === 'girl');
+    animateCharacter(rc, rem.anim, t, rem.vx, rem.fallen, activeCoop, gameState.myRole === 'boy');
+
+    // Update pulsing 3D Heart when Holding Hands or Piggybacking!
+    const distBetween = Math.hypot(girlChar.root.position.x - boyChar.root.position.x, girlChar.root.position.z - boyChar.root.position.z);
+    if (gameState.hasGuest && (activeCoop === 'piggyback' || (activeCoop === 'hands' && distBetween < 3.2))) {
+      coopHeart.visible = true;
+      const hx = (girlChar.root.position.x + boyChar.root.position.x) / 2;
+      const hy = Math.max(girlChar.root.position.y, boyChar.root.position.y) + (activeCoop === 'piggyback' ? 2.1 : 1.35) + Math.sin(t * 6) * 0.1;
+      const hz = (girlChar.root.position.z + boyChar.root.position.z) / 2;
+      coopHeart.position.set(hx, hy, hz);
+      const pulse = 0.85 + Math.sin(t * 7) * 0.15;
+      coopHeart.scale.set(pulse, pulse, pulse);
+      coopHeart.rotation.y = t * 2.2;
+    } else {
+      coopHeart.visible = false;
+    }
+
+    for (let i = 0; i < floatingDecos.length; i++) {
+      const fd = floatingDecos[i];
+      fd.position.y = fd.userData.baseY + Math.sin(t * 1.2 + fd.userData.phase) * 0.5;
+      if (fd.userData.isStar) fd.rotation.y += 1.4 * dt;
+    }
+
+    const lp = lc.root.position;
+    const rp = rc.root.position;
+    if (gameState.status === 'waiting') {
+      const angle = t * 0.45;
+      camDesiredPos.set(Math.sin(angle) * 7.5, 4.2, -7.0 + Math.cos(angle) * 1.5);
+      camTargetLook.set(0, 1.4, 2.5);
+    } else if (gameState.status === 'won') {
+      const angle = t * 0.7;
+      camDesiredPos.set(Math.sin(angle) * 7.0, 4.4, FINISH_Z - 6.0 + Math.cos(angle) * 2.5);
+      camTargetLook.set(0, 1.6, FINISH_Z + 0.5);
+    } else {
+      const hasPartner = gameState.hasGuest;
+      const midX = hasPartner ? (lp.x * 0.65 + rp.x * 0.35) : lp.x;
+      const gapZ = hasPartner ? Math.min(18, Math.abs(lp.z - rp.z)) : 0;
+      const focusZ = hasPartner ? (lp.z * 0.72 + Math.max(lp.z - 12, rp.z) * 0.28) : lp.z;
+      const focusY = Math.max(0, lp.y * 0.6);
+
+      const camDistBack = 8.4 + gapZ * 0.35;
+      const camHeight = 4.9 + gapZ * 0.16;
+      camDesiredPos.set(midX * 0.65, focusY + camHeight, focusZ - camDistBack);
+      camTargetLook.set(midX * 0.85, focusY + 1.5, focusZ + 5.5);
+    }
+
+    camera.position.lerp(camDesiredPos, 6.5 * dt);
+    camera.lookAt(camTargetLook);
+
+    dirLight.position.set(16, 32, lp.z - 12);
+    dirLight.target.position.set(0, 0, lp.z + 10);
+    skyMesh.position.set(0, 0, lp.z);
+
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">DuoRun</string>
+    <string name="tagline">Two Hearts, One Road</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="create_room">Create Room</string>
+    <string name="join_room">Join Room</string>
+    <string name="copy_code">Copy Code</string>
+    <string name="ready_up">Ready to Run!</string>
+    <string name="cancel_ready">Ready! (Tap to Cancel)</string>
+    <string name="restart_run">Play Again</string>
+    <string name="back_to_menu">Main Menu</string>
+</resources>
